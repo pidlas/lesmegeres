@@ -1034,9 +1034,12 @@ figure.bio {
     justify-content: center;
     margin-top: var(--space-l);
 }
-.image-wrapper {
+.image-wrapper,
+.images-spectacle {
+    position:relative;
     display: inline-block;
-    position: relative;
+    line-height: 0;
+    text-decoration: none;
 }
 .image-wrapper:before {
     background: hsla(0, 0%, 100%, 0.5);

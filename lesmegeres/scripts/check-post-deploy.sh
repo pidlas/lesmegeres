@@ -7,11 +7,12 @@ CURL_TIMEOUT="${CURL_TIMEOUT:-20}"
 EXPECTED_STATUS="${EXPECTED_STATUS:-200}"
 
 SSH_VERIFY_OWNERS="${SSH_VERIFY_OWNERS:-0}"
+SSH_VERIFY_NGINX="${SSH_VERIFY_NGINX:-0}"
 SSH_HOST="${SSH_HOST:-192.168.0.51}"
 SSH_PORT="${SSH_PORT:-1000}"
 SSH_USER="${SSH_USER:-root}"
 REMOTE_BASE="${REMOTE_BASE:-/var/www/my_webapp}"
-REMOTE_OWNER_GROUP="${REMOTE_OWNER_GROUP:-my_webapp:my_webapp}"
+REMOTE_OWNER_GROUP="${REMOTE_OWNER_GROUP:-my_webapp:www-data}"
 
 usage() {
   cat <<EOF
@@ -21,16 +22,17 @@ Options:
   --base-url URL      Base URL to check (default: $BASE_URL)
   --status CODE       Expected HTTP status (default: $EXPECTED_STATUS)
   --verify-owners     Also verify remote owner:group consistency over SSH
+  --verify-nginx      Verify Nginx custom routing, maintenance flag & YunoHost hook over SSH
   --help              Show this help
 
 Environment overrides:
   BASE_URL, EXPECTED_STATUS, CURL_TIMEOUT
-  SSH_VERIFY_OWNERS, SSH_HOST, SSH_PORT, SSH_USER, REMOTE_BASE, REMOTE_OWNER_GROUP
+  SSH_VERIFY_OWNERS, SSH_VERIFY_NGINX, SSH_HOST, SSH_PORT, SSH_USER, REMOTE_BASE, REMOTE_OWNER_GROUP
 
 Examples:
   ./check-post-deploy.sh
+  ./check-post-deploy.sh --verify-owners --verify-nginx
   ./check-post-deploy.sh --base-url https://lesmegeresdelhumus.fr
-  SSH_VERIFY_OWNERS=1 REMOTE_OWNER_GROUP=my_webapp:my_webapp ./check-post-deploy.sh
 EOF
 }
 
@@ -46,6 +48,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --verify-owners)
       SSH_VERIFY_OWNERS=1
+      shift
+      ;;
+    --verify-nginx)
+      SSH_VERIFY_NGINX=1
       shift
       ;;
     --help|-h)
@@ -139,6 +145,8 @@ fi
 
 echo "==> Résumé SEO: PASSE=$ok_count ÉCHEC=$fail_count"
 
+# --- Vérifications SSH : Ownership --------------------------------------
+
 if [[ "$SSH_VERIFY_OWNERS" -eq 1 ]]; then
   require_cmd ssh
 
@@ -148,21 +156,72 @@ if [[ "$SSH_VERIFY_OWNERS" -eq 1 ]]; then
   echo "==> Vérification distante ownership"
   echo "==> owner:group cible: $owner_user:$owner_group"
 
-  bad_count="$(ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "find '$REMOTE_BASE' -type f \( -path '$REMOTE_BASE/www/*' -o -path '$REMOTE_BASE/lesmegeres-app/*' \) ! -user '$owner_user' -o ! -group '$owner_group' | wc -l" | tr -d ' ')"
-
-  # Re-run list with exact filter (the previous expression can be precedence-sensitive depending on find version).
-  bad_list="$(ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "find '$REMOTE_BASE/www' '$REMOTE_BASE/lesmegeres-app' -type f \( ! -user '$owner_user' -o ! -group '$owner_group' \) | head -n 20")"
+  bad_list="$(ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "find '$REMOTE_BASE/www' '$REMOTE_BASE/lesmegeres-app' -type f \( ! -user '$owner_user' -o ! -group '$owner_group' \)")"
+  bad_count="$(echo "$bad_list" | sed '/^$/d' | wc -l | tr -d ' ')"
 
   if [[ "$bad_count" == "0" ]]; then
-    echo "PASS ownership: all checked files are $owner_user:$owner_group"
+    echo "PASSE ownership: tous les fichiers vérifiés sont $owner_user:$owner_group"
   else
-    echo "FAIL ownership: $bad_count files are not $owner_user:$owner_group"
-    if [[ -n "$bad_list" ]]; then
-      echo "Sample (max 20):"
-      echo "$bad_list"
-    fi
+    echo "ÉCHEC ownership: $bad_count fichiers ne sont pas $owner_user:$owner_group"
+    echo "Exemples (max 20):"
+    echo "$bad_list" | head -n 20
     fail_count=$((fail_count + 1))
   fi
+fi
+
+# --- Vérifications SSH : Nginx & YunoHost -------------------------------
+
+if [[ "$SSH_VERIFY_NGINX" -eq 1 ]]; then
+  require_cmd ssh
+
+  echo "==> Vérification distante Nginx & YunoHost"
+
+  nginx_check_output="$(ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s <<'EOF'
+    errors=0
+    NGINX_DIR="/etc/nginx/conf.d/lesmegeresdelhumus.fr.d"
+    HOOK_FILE="/etc/yunohost/hooks.d/post_app_upgrade/99-lesmegeres-nginx"
+
+    if ! grep -q 'try_files \$uri \$uri/ @site_php;' "$NGINX_DIR/my_webapp.conf" 2>/dev/null; then
+      echo "ÉCHEC: try_files @site_php manquant dans $NGINX_DIR/my_webapp.conf"
+      errors=$((errors + 1))
+    else
+      echo "PASSE: routage @site_php actif dans my_webapp.conf"
+    fi
+
+    for f in "$NGINX_DIR/00-custom-global.conf" "$NGINX_DIR/my_webapp.d/custom.conf"; do
+      if [[ ! -f "$f" ]]; then
+        echo "ÉCHEC: fichier manquant $f"
+        errors=$((errors + 1))
+      else
+        echo "PASSE: fichier présent $f"
+      fi
+    done
+
+    if [[ ! -x "$HOOK_FILE" ]]; then
+      echo "ÉCHEC: hook YunoHost manquant ou non exécutable ($HOOK_FILE)"
+      errors=$((errors + 1))
+    else
+      echo "PASSE: hook YunoHost exécutable ($HOOK_FILE)"
+    fi
+
+    if [[ -f "/var/www/my_webapp/www/.maintenance" ]]; then
+      echo "ATTENTION: fichier-drapeau .maintenance présent en production"
+    else
+      echo "PASSE: mode maintenance inactif (.maintenance absent)"
+    fi
+
+    if ! nginx -t >/dev/null 2>&1; then
+      echo "ÉCHEC: erreur de syntaxe dans la configuration Nginx (nginx -t)"
+      errors=$((errors + 1))
+    else
+      echo "PASSE: syntaxe Nginx valide (nginx -t)"
+    fi
+
+    exit $errors
+EOF
+  )" || fail_count=$((fail_count + 1))
+
+  echo "$nginx_check_output"
 fi
 
 if [[ "$fail_count" -gt 0 ]]; then

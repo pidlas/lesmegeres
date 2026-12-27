@@ -3,99 +3,101 @@
 Public cible: administrateur technique
 Quand utiliser ce document: activer ou desactiver le mode maintenance en local et en production
 Prerequis: acces shell et droits de modification Nginx/YunoHost
-Temps de lecture: 10 a 12 min
-Statut: mixte (local actif, section production partiellement historique)
+Temps de lecture: 8 a 10 min
+Statut: actif (local et production unifies par fichier-drapeau)
 
 ---
 
-## 1) [Vue d'ensemble](#1-vue-densemble-1)
-## 2) [Environnement local](#2-environnement-local-1)
-## 3) [Environnement de Production](#3-environnement-de-production-1)
-## 4) [Architecture globale pendant la période de construction](#4-architecture-globale-pendant-la-période-de-construction-1)
+## 1) [Vue d'ensemble](#1-vue-densemble)
+## 2) [Environnement local](#2-environnement-local)
+## 3) [Environnement de Production](#3-environnement-de-production)
+## 4) [Historique (Configuration obsolete)](#4-historique-configuration-obsolete)
 
 ---
 
 ## 1) Vue d'ensemble
 
-Deux environnements, deux mécanismes distincts :
+Les deux environnements utilisent desormais le **meme principe de fichier-drapeau (`.maintenance`)** detecte directement par Nginx :
 
-| Environnement | URL                             | Mécanisme                                         | Activer/Désactiver        |
-|---------------|---------------------------------|---------------------------------------------------|---------------------------|
-| Local         | `http://lesmegeres`             | Fichier-drapeau + Nginx                           | `touch` / `rm`            |
-| Production    | `https://lesmegeresdelhumus.fr` | App YunoHost `my_webapp` au chemin `/maintenance` | Permanent jusqu'au Jour J |
+| Environnement | URL                             | Mécanisme Nginx                                   | Activer / Désactiver                                       |
+|---------------|---------------------------------|---------------------------------------------------|------------------------------------------------------------|
+| Local         | `http://lesmegeres`             | Fichier `/var/www/lesmegeres/.maintenance` (`302`) | `touch` / `rm`                                             |
+| Production    | `https://lesmegeresdelhumus.fr` | Fichier `/var/www/my_webapp/www/.maintenance` (`503`) | `ssh` + `touch` / `rm` |
 
-L'objectif est de faire fonctionner le site en maintenance dans l'environnement de production comme en local ou sur le site https://paysaflore.fr. L'app Yunohost installée sur my_webapp sur le chemin Maintenance a été désinstallée pour pouvoir installer le site des Mégères de l'Humus sur la racine.
+---
 
 ## 2) Environnement local
 
 ### Mécanisme
-
 Un fichier-drapeau `/var/www/lesmegeres/.maintenance` contrôle la redirection.  
-La config Nginx (`/etc/nginx/conf.d/megeres.conf`) détecte ce fichier et redirige tout le trafic vers `/maintenance/index.html`.
+La config Nginx (`/etc/nginx/conf.d/megeres.conf`) détecte ce fichier et redirige tout le trafic vers `/maintenance/index.html`. Les assets de la page (fonts, image de fond, logo, favicon) sont exemptés de la redirection.
 
-Les assets de la page (fonts, image de fond, logo, favicon) sont exemptés de la redirection.
+### Commandes
+* **Activer :** `touch /var/www/lesmegeres/.maintenance`
+* **Désactiver :** `rm /var/www/lesmegeres/.maintenance`
 
-### Activer le mode maintenance
-
-```bash
-touch /var/www/lesmegeres/.maintenance
-```
-
-### Désactiver le mode maintenance
-
-```bash
-rm /var/www/lesmegeres/.maintenance
-```
-
-### Bloc Nginx concerné
-
-Fichier : `/etc/nginx/conf.d/megeres.conf`
-
+### Bloc Nginx concerné (`/etc/nginx/conf.d/megeres.conf`)
 ```nginx
-set $maint 0;
-if (-f /var/www/lesmegeres/.maintenance) { set $maint 1; }
-if ($uri ~* "^/(maintenance/|images/favicon/|images/logohumous)") { set $maint 0; }
-if ($maint = 1) {
+set \$maint 0;
+if (-f /var/www/lesmegeres/.maintenance) { set \$maint 1; }
+if (\(uri ~* "^/(maintenance/\vert{}images/favicon/\vert{}images/logohumous)") { set \)maint 0; }
+if (\$maint = 1) {
     return 302 /maintenance/index.html;
 }
 ```
+*(Le même bloc est présent dans `/var/www/lesmegeres/nginx-lesmegeres.conf`).*
 
-Le même bloc est présent dans `/var/www/lesmegeres/nginx-lesmegeres.conf` (référence versionnée).
+---
 
 ## 3) Environnement de Production
 
-**Mécanisme obsolète**
+### Mécanisme
+En production sur YunoHost, Nginx détecte la présence du fichier-drapeau `/var/www/my_webapp/www/.maintenance`. Lorsqu'il est présent, le serveur renvoie un code HTTP **`503 Service Unavailable`** (recommandé pour le SEO afin d'éviter que les moteurs de recherche n'indexent la page de maintenance) et affiche `/var/www/my_webapp/www/maintenance/index.html` via le bloc interne `@maintenance`.
 
-L'application YunoHost `my_webapp` était installée sur le chemin `/maintenance`. SSOWAT (le SSO de YunoHost) redirige toute requête vers `/` en `302 /maintenance`, car `my_webapp` était déclarée application par défaut du domaine.
+Cette configuration est isolée dans `/etc/nginx/conf.d/lesmegeresdelhumus.fr.d/00-custom-global.conf` afin de ne pas être écrasée lors des mises à jour de `my_webapp`.
 
-Cette configuration n'est plus opérationnelle. Pour réinstaller le site https://lesmegertesdelhumus.fr sur la racine, j'ai dû supprimer les trois applications installées sur le domaine : webapp qui gérait la page de maintenance, webapp__3 qui gérait le site sur le chemin site1/ et nextcloud que j'ai réinstallé sur un sous-domaine nextcloud.lesmegeresdelhumus.fr.
-
-### Assets de la page de maintenance (local)
-
-| Fichier       | Chemin local                                                       |
-|---------------|--------------------------------------------------------------------|
-| Page HTML     | `/var/www/lesmegeres/maintenance/index.html`                           |
-| Image de fond | `/var/www/lesmegeres/maintenance/bg.jpg`                               |
-| Logo          | `/var/www/lesmegeres/images/logohumous-notext-blue.png` (logo du site) |
-| Favicon       | `/var/www/lesmegeres/images/favicon/` (favicons du site)               |
-| Fonts Belleza | `/var/www/lesmegeres/maintenance/fonts/Belleza-Regular.*`              |
-
-> **Note**
-En local la page utilise les assets du site principal via des chemins relatifs (`../images/...`).  
-Sur le serveur, `logo.jpg` et `favicon.png` sont des copies autonomes dans `/var/www/my_webapp/www/`.
-
-### Mettre à jour la page de maintenance sur le serveur
-
+### Activer le mode maintenance en production
 ```bash
-ssh -p 1000 root@<ip_serveur>
-# Éditer directement :
-nano /var/www/my_webapp/www/index.html
+ssh -p 1000 root@192.168.0.51 "touch /var/www/my_webapp/www/.maintenance"
 ```
 
-Ou transférer depuis la version locale :
+### Désactiver le mode maintenance en production
+```bash
+ssh -p 1000 root@192.168.0.51 "rm -f /var/www/my_webapp/www/.maintenance"
+```
 
+### Bloc Nginx concerné (`00-custom-global.conf`)
+```nginx
+# Gestion du mode maintenance
+if (-f /var/www/my_webapp/www/.maintenance) {
+    return 503;
+}
+error_page 503 = @maintenance;
+
+location @maintenance {
+    root /var/www/my_webapp/www/maintenance;
+    try_files /index.html =503;
+    internal;
+}
+```
+
+### Assets et mise à jour de la page de maintenance
+La page et ses ressources autonomes doivent être présentes dans `/var/www/my_webapp/www/maintenance/` :
+
+| Fichier | Chemin local | Chemin production |
+| :--- | :--- | :--- |
+| Page HTML | `/var/www/lesmegeres/maintenance/index.html` | `/var/www/my_webapp/www/maintenance/index.html` |
+| Image de fond | `/var/www/lesmegeres/maintenance/bg.jpg` | `/var/www/my_webapp/www/maintenance/bg.jpg` |
+| Fonts Belleza | `/var/www/lesmegeres/maintenance/fonts/` | `/var/www/my_webapp/www/maintenance/fonts/` |
+
+**Synchroniser le dossier maintenance vers la production :**
 ```bash
 rsync -avz -e "ssh -p 1000" \
-  /var/www/lesmegeres/maintenance/index.html \
-  root@<ip_serveur>:/var/www/my_webapp/www/index.html
+  /var/www/lesmegeres/maintenance/ \
+  root@192.168.0.51:/var/www/my_webapp/www/maintenance/
 ```
+
+---
+
+## 4) Historique (Configuration obsolète)
+> **Note historique :** Avant la mise en production sur la racine, l'application YunoHost `my_webapp` était installée sur le chemin `/maintenance` et déclarée par défaut dans SSOWAT, redirigeant `/` en `302 /maintenance`. Cette architecture (ainsi que `webapp__3` sur `/site1`) a été supprimée lors de l'installation du site définitif à la racine du domaine et du déplacement de Nextcloud sur `nextcloud.lesmegeresdelhumus.fr`.

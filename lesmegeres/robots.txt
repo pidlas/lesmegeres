@@ -1,4 +1,5 @@
 User-agent: *
+Disallow: /webserver-configs 
 Allow: /
 
 Sitemap: https://lesmegeresdelhumus.fr/sitemap.xml
